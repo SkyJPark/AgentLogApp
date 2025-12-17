@@ -1,0 +1,141 @@
+﻿@using AgentLogApp.Data
+@using AgentLogApp.ViewModels
+@using Microsoft.EntityFrameworkCore
+@implements IDisposable
+@rendermode InteractiveServer
+@inject AppDbContext Db
+@inject NavigationManager NavigationManager
+
+<div class="top-row ps-3 navbar navbar-dark">
+    <div class="container-fluid">
+        <a class="navbar-brand" href="">AgentLogApp</a>
+    </div>
+</div>
+
+<input type="checkbox" title="Navigation menu" class="navbar-toggler" />
+
+
+<div class="nav-scrollable" onclick="document.querySelector('.navbar-toggler').click()">
+    <nav class="nav flex-column">
+        <div class="nav-item px-3">
+            <NavLink class="nav-link" href="dbMemory">
+                <span class="bi bi-list-nested-nav-menu" aria-hidden="true"></span> DbMemory
+            </NavLink>
+        </div>
+
+        <div class="nav-item px-3">
+            <NavLink class="nav-link" href="monthlyClosing">
+                <span class="bi bi-list-nested-nav-menu" aria-hidden="true"></span> 월마감
+            </NavLink>
+        </div>
+
+        <div class="nav-item px-3">
+            <NavLink class="nav-link" href="agentLog/all">
+                <span class="bi bi-list-nested-nav-menu" aria-hidden="true"></span> All
+            </NavLink>
+        </div>
+
+        <div class="nav-item px-3">
+            <NavLink class="nav-link" href="agentLog/error">
+                <span class="bi bi-list-nested-nav-menu" aria-hidden="true"></span> Error
+            </NavLink>
+        </div>
+
+        @if (menus == null)
+        {
+            <p><em>Loading...</em></p>
+        }
+        else
+        {
+            @foreach (var menu in menus)
+            {
+                <div class="nav-item px-3">
+                    <NavLink class="nav-link" href="@($"agentLog/{menu.Id}")">
+                        <span class="bi bi-list-nested-nav-menu" aria-hidden="true"></span>@menu.Name
+                    </NavLink>
+                </div>
+            }
+        }
+
+        <div class="nav-item px-3">
+            <NavLink class="nav-link" href="healthCheck">
+                <span class="bi bi-list-nested-nav-menu" aria-hidden="true"></span> HealthCheck
+            </NavLink>
+        </div>
+        
+        <div class="nav-item px-3">
+            <NavLink class="nav-link" href="auth">
+                <span class="bi bi-lock-nav-menu" aria-hidden="true"></span> Auth Required
+            </NavLink>
+        </div>
+        
+
+        <AuthorizeView>
+            <Authorized>
+                <div class="nav-item px-3">
+                    <NavLink class="nav-link" href="Account/Manage">
+                        <span class="bi bi-person-fill-nav-menu" aria-hidden="true"></span> @context.User.Identity?.Name
+                    </NavLink>
+                </div>
+                <div class="nav-item px-3">
+                    <form action="Account/Logout" method="post">
+                        <AntiforgeryToken />
+                        <input type="hidden" name="ReturnUrl" value="@currentUrl" />
+                        <button type="submit" class="nav-link">
+                            <span class="bi bi-arrow-bar-left-nav-menu" aria-hidden="true"></span> Logout
+                        </button>
+                    </form>
+                </div>
+            </Authorized>
+            <NotAuthorized>
+                <div class="nav-item px-3">
+                    <NavLink class="nav-link" href="Account/Register">
+                        <span class="bi bi-person-nav-menu" aria-hidden="true"></span> Register
+                    </NavLink>
+                </div>
+                <div class="nav-item px-3">
+                    <NavLink class="nav-link" href="Account/Login">
+                        <span class="bi bi-person-badge-nav-menu" aria-hidden="true"></span> Login
+                    </NavLink>
+                </div>
+            </NotAuthorized>
+        </AuthorizeView>
+    </nav>
+</div>
+
+@code {
+    private string? currentUrl;
+    private MenuModel[]? menus;
+
+    protected override void OnInitialized()
+    {
+        currentUrl = NavigationManager.ToBaseRelativePath(NavigationManager.Uri);
+        NavigationManager.LocationChanged += OnLocationChanged;
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        menus = await Db.DbInfos.Join(Db.DbAgentInfos, dbInfo => dbInfo.Id, agentInfo => agentInfo.Id, (dbInfo, agentInfo) => new { DbInfo = dbInfo, AgentInfo = agentInfo })
+            .Join(Db.AgentJobHistories, agentInfo => agentInfo.AgentInfo.Seq, jobHistory => jobHistory.AgentSeq, (agentInfo, jobHistory) => new { DbInfo = agentInfo.DbInfo, AgentInfo = agentInfo.AgentInfo, JobHistory = jobHistory })
+            .Where(x => x.AgentInfo.Use ?? false)
+            .GroupBy(x => new { x.DbInfo.Id, x.DbInfo.Name })
+            .OrderBy(x => x.Key.Name)
+            .Select(x => new MenuModel
+                {
+                    Id = x.Key.Id,
+                    Name = x.Key.Name
+                }).ToArrayAsync();
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        currentUrl = NavigationManager.ToBaseRelativePath(e.Location);
+        StateHasChanged();
+    }
+
+    public void Dispose()
+    {
+        NavigationManager.LocationChanged -= OnLocationChanged;
+    }
+}
+

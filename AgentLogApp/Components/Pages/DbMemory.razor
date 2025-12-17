@@ -1,0 +1,134 @@
+﻿@page "/dbMemory"
+@using AgentLogApp.Data
+@using AgentLogApp.Models
+@using AgentLogApp.ViewModels
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.EntityFrameworkCore
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@attribute [Authorize]
+@attribute [StreamRendering]
+
+@inject AppDbContext Db
+
+<PageTitle>Db Memory</PageTitle>
+
+<div class="container">
+    <div class="row">
+        <div class="col-10">
+            @if (memories == null)
+            {
+                <p><em>Loading...</em></p>
+            }
+            else
+            {
+                <table class="table" id="topTable">
+                    <thead>
+                        <tr class="small-font">
+                            <th>Name</th>
+                            <th>Ip</th>
+                            <th class="text-end">Total OSMemory(MB)</th>
+                            <th class="text-end">Available OSMemory(MB)</th>
+                            <th class="text-end">MemoryUsage</th>
+                            <th class="text-end">Memory Used By Sql(MB)</th>
+                            <th class="text-center">Sql StartTime</th>
+                            <th class="text-center">DateTime</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var memory in memories)
+                        {
+                        <tr class="small-font">
+                                <td><a style="cursor:pointer" class="pe-auto" aria-current="page" @onclick="() => BindGridHistoryAsync(memory.Id)">@memory.CompanyName</a></td>
+                            <td>@memory.Ip</td>
+                            <td class="text-end">@memory.TotalOSMemory?.ToString("N0")</td>
+                            <td class="text-end">@memory.AvailableOSMemory?.ToString("N0")</td>
+                            <td class="text-end">@Math.Round(memory.MemoryUsage ?? 0, 2)%</td>
+                            <td class="text-end">@memory.MemoryUsedBySqlserver?.ToString("N0")</td>
+                            <td class="text-center">@memory.SqlserverStartTime?.ToString("yy-MM-dd HH:mm")</td>
+                            <td class="text-center">@memory.DateTime.ToString("yy-MM-dd HH:mm")</td>
+                        </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </div>
+        <div class="col-2">
+            <div><strong>@selectedCompany</strong></div>
+            @if (memoryHistory == null)
+            {                
+            }
+            else
+            {
+                <table class="table" id="topTable">
+                    <thead>
+                        <tr class="small-font">
+                            <th class="text-center">DateTime</th>
+                            <th class="text-end">MemoryUsage</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var memory in memoryHistory)
+                        {
+                        <tr class="small-font">
+                            <td class="text-center">@memory.CompanyName</td>
+                            <td class="text-end">@Math.Round(memory.MemoryUsage ?? 0, 2)%</td>                            
+                        </tr>                                        
+                        }
+                    </tbody>
+                </table>
+            }
+        </div>
+    </div>
+</div>
+
+@code {
+    private MemoryModel[]? memories;
+    private MemoryModel[]? memoryHistory;
+    private string selectedCompany = "";
+    protected override async Task OnInitializedAsync()
+    {
+        await BindGridAsync();
+    }
+
+    async Task BindGridAsync()
+    {
+        memories = await Db.DbMemories.Join(Db.DbInfos, memory => memory.DbSeq, dbInfo => dbInfo.Seq, (memory, dbInfo) => new { Memory = memory, DbInfo = dbInfo })
+            .Where(x => x.Memory.DateTime > DateTime.Now.AddDays(-3))
+            .OrderBy(x => x.DbInfo.Name)
+            .Select(x => new MemoryModel
+                {
+                    Id = x.Memory.DbSeq,
+                    CompanyName = x.DbInfo.Name,
+                    Ip = x.DbInfo.Ip,
+                    TotalOSMemory = x.Memory.TotalOSMemory,
+                    AvailableOSMemory = x.Memory.AvailableOSMemory,
+                    MemoryUsedBySqlserver = x.Memory.MemoryUsedBySqlserver,
+                    MemoryUsage = 100.00 - (Convert.ToDouble(x.Memory.AvailableOSMemory) / Convert.ToDouble(x.Memory.TotalOSMemory) * 100.00), 
+                    SqlserverStartTime = x.Memory.SqlserverStartTime,
+                    DateTime = x.Memory.DateTime
+                }).ToArrayAsync();
+    }
+
+    async Task BindGridHistoryAsync(int id)
+    {
+        var tempMemoryHistory = await Db.DbMemoryHistories
+            .Where(x => x.DbSeq == id && x.DateTime > DateTime.Now.AddMonths(-4))
+            .OrderByDescending(x => x.DateTime)
+            .Select(x => new
+            {
+                Name = x.DateTime.ToString("yyyy-MM-dd"),
+                AvailableOSMemory = x.AvailableOSMemory,
+                TotalOSMemory = x.TotalOSMemory,
+            }).ToArrayAsync();
+
+        memoryHistory = tempMemoryHistory.GroupBy(x => x.Name)
+            .Select(x => new MemoryModel
+            {
+                CompanyName = x.Key,                
+                MemoryUsage = 100.00 - (Convert.ToDouble(x.Sum(x => x.AvailableOSMemory)) / Convert.ToDouble(x.Sum(x => x.TotalOSMemory)) * 100.00),
+            })
+            .ToArray();
+
+        selectedCompany = Db.DbInfos.Where(x => x.Seq == id).FirstOrDefaultAsync().Result!.Name;
+    }
+}

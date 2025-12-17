@@ -1,0 +1,265 @@
+﻿@page "/monthlyClosing"
+@using System.Data
+@using AgentLogApp.Data
+@using AgentLogApp.Models
+@using AgentLogApp.Utils
+@using AgentLogApp.ViewModels
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.EntityFrameworkCore
+@using System.IO
+@using OfficeOpenXml
+@using OfficeOpenXml.Style
+
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@attribute [Authorize]
+@attribute [StreamRendering]
+@inject AppDbContext Db
+@inject IJSRuntime JS
+@inject ILogger<MonthlyClosing> Logger
+
+<PageTitle>월마감</PageTitle>
+<div>    
+    환율정보 [@exchangeRateDateTime?.ToString("yyyy-MM-dd HH:mm")]&emsp;<strong>미국</strong>:@UsdExchangeRate?.ToString("n0")  <strong>일본</strong> : @JpyExchangeRate <strong>중국</strong> : @CnhExchangeRate
+</div>
+<hr/>
+<div>    
+    <input type="month" @bind="searchMonth" disabled="@isLoading" />
+    <button class="btn btn-primary@(isLoading ? " disabled" : "")" @onclick="LoadDataAsync">Search</button>
+    <button class="btn btn-success@(isLoading || datas == null || !datas.Any() ? " disabled" : "")" @onclick="DownloadExcelAsync">Excel</button>
+    *조회후 엑셀출력
+</div>
+
+
+@if (isLoading)
+{
+    <br />
+    <br />
+    <h1>Loading...@currentLodingCompany</h1>
+}
+else
+{
+    <table class="table" id="topTable">
+        <thead>
+            <tr>
+                <th>회사명</th>
+                <th>형태</th>
+                <th class="text-end">총인원</th>
+                <th class="text-end">등록인원</th>
+                <th class="text-end">금액</th>
+                <th class="text-end">함수</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var data in datas!)
+            {
+                <tr class="small-font">
+                    <td>@data.Name</td>
+                    <td>@data.Type</td>
+                    <td class="text-end">@data.TotalMember?.ToString("N0")</td>
+                    <td class="text-end">@data.TotalRegisteredMember?.ToString("N0")</td>
+                    <td class="text-end">@data.TotalPrice?.ToString("N0")</td>
+                    <td class="text-end">@data.TotalFunction?.ToString("N0")</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+<script>
+    window.downloadExcelFromStream = async (fileName, contentStreamReference) => {
+    const arrayBuffer = await contentStreamReference.arrayBuffer();
+    const blob = new Blob([arrayBuffer]);
+    const url = URL.createObjectURL(blob);
+    const anchorElement = document.createElement('a');
+    anchorElement.href = url;
+    anchorElement.download = fileName ?? '';
+    anchorElement.click();
+    anchorElement.remove();
+    URL.revokeObjectURL(url);
+  }
+</script>
+
+@code {
+    private List<MonthlyClosingModel> datas = new();
+    private DateTime searchMonth = DateTime.Now.AddMonths(-1);
+    private DateTime searchedMonth = DateTime.Now.AddMonths(-1);
+    private string currentLodingCompany = string.Empty;
+    private bool isLoading = false;
+    private Single? UsdExchangeRate;
+    private Single? JpyExchangeRate;
+    private Single? CnhExchangeRate;
+    private DateTime? exchangeRateDateTime;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await ExchnageRateAsync();
+    }
+    private async Task ExchnageRateAsync()
+    {
+        var exchangeRage = await Db.Exchanges.ToArrayAsync();
+        UsdExchangeRate = exchangeRage.FirstOrDefault(x => x.Country == "USD")?.ExchangeRate;
+        JpyExchangeRate = (exchangeRage.FirstOrDefault(x => x.Country == "JPY")?.ExchangeRate / 100f);
+        CnhExchangeRate = exchangeRage.FirstOrDefault(x => x.Country == "CNH")?.ExchangeRate;
+        exchangeRateDateTime = exchangeRage.FirstOrDefault(x => x.Country == "USD")?.DateTime;
+    }
+
+    private async Task LoadDataAsync()
+    {
+        isLoading = true;
+        datas.Clear();
+        currentLodingCompany = string.Empty;
+        searchedMonth = searchMonth;
+        var dbInfos = await Db.DbInfos.Where(x => x.UseMonthlyClosing ?? false).OrderBy(x => x.Index).ToArrayAsync();
+
+        foreach (var dbInfo in dbInfos)
+        {            
+            AddMonthlyClosing(dbInfo);
+            if (!string.IsNullOrWhiteSpace(dbInfo.MonthlyClosingCountry))
+            {
+                foreach (var country in dbInfo.MonthlyClosingCountry.Split(','))
+                    if (!string.IsNullOrWhiteSpace(country))
+                        AddMonthlyClosing(dbInfo, country.Trim().ToUpper());
+            }
+        }
+        isLoading = false;
+    }
+
+    private void AddMonthlyClosing(DbInfoModel dbInfo,  string countryCode = "KR")
+    {
+        var userId = "sa";
+        var password = dbInfo.SaPassword;
+        if (string.IsNullOrWhiteSpace(password))
+        {
+            userId = dbInfo.UserId;
+            password = dbInfo.Password;
+        }
+        var connectionString = DbUtil.GetConnectionString(dbInfo.DbName, dbInfo.Ip, dbInfo.Port, userId, password);
+
+        var searchMonthString = searchMonth.ToString("yyyyMM");
+        var whereCountry = string.Empty;
+        if (countryCode != "KR")        
+            whereCountry = $" and Na_Code = '{countryCode}' ";
+        var exchangeRate = 1f;
+        switch (countryCode)
+        {
+            case "US":
+                exchangeRate = UsdExchangeRate ?? 0f;
+                break;
+            case "JP":
+                exchangeRate = JpyExchangeRate ?? 0f;
+                break;
+            case "CN":
+                exchangeRate = CnhExchangeRate ?? 0f;
+                break;
+            default:
+                break;
+        }
+
+        string query = $@"select  (select isnull(count(*),0)  from dbo.tbl_memberinfo (nolock) where left(replace(regtime,'-',''),6) <= LEFT('{searchMonthString}', 6) {whereCountry} ) totalMember,
+        (select isnull(count(*),0)  from dbo.tbl_memberinfo (nolock) where left(replace(regtime,'-',''),6) = LEFT('{searchMonthString}', 6) {whereCountry} ) totalRegisteredMember,
+        (select isnull(sum(totalprice),0)  from tbl_salesdetail (nolock) where  left(selldate,6)='{searchMonthString}' {whereCountry} ) TotalPrice,
+        CASE
+          WHEN '{countryCode}' = 'KR' THEN '0'
+          ELSE (select isnull(sum(totalprice),0)  from tbl_salesdetail (nolock) where  left(selldate,6)='{searchMonthString}' {whereCountry} ) * {exchangeRate}
+        END AS [function]";
+
+        var name = countryCode == "KR" ? dbInfo.Name : $"{dbInfo.Name} [{countryCode}]";
+        currentLodingCompany = name;
+        StateHasChanged();
+
+        var row = DbUtil.GetDataRow(query, connectionString);
+        if (row != null)
+        {            
+            datas.Add(new MonthlyClosingModel
+                {
+                    Name = name,
+                    Type = dbInfo.Type,
+                    TotalMember = row.Field<int>("totalMember"),
+                    TotalRegisteredMember = row.Field<int>("totalRegisteredMember"),
+                    TotalPrice = row.Field<decimal>("TotalPrice"),
+                    TotalFunction = row.Field<decimal>("function")
+                });
+        }
+    }
+
+    private Stream GetFileStream()
+    {
+        ExcelPackage.LicenseContext = LicenseContext.NonCommercial;
+        var fileStream = new MemoryStream();
+        using var package = new ExcelPackage(fileStream);
+        try
+        {            
+            var worksheet = package.Workbook.Worksheets.Add(searchedMonth.ToString("yyyy-MM"));
+            worksheet.Row(1).Height = 24;
+            worksheet.Row(1).Style.VerticalAlignment = ExcelVerticalAlignment.Center;
+            worksheet.Cells[1, 1].Value = searchedMonth.ToString("yyyy-MM");
+            worksheet.Cells[1, 1].Style.Font.Size = 15;
+            worksheet.Cells[1, 1].Style.Font.Bold = true;
+
+            worksheet.Row(2).Height = 24;
+            worksheet.Row(2).Style.VerticalAlignment = ExcelVerticalAlignment.Center;
+            var exchangeRateCells = worksheet.Cells["A2:F2"];
+            exchangeRateCells.Merge = true;
+            worksheet.Cells[2, 1].Value = $"환율정보[{exchangeRateDateTime?.ToString("yyyy-MM-dd HH:mm")}]  미국:{UsdExchangeRate?.ToString("n0")} 일본:{JpyExchangeRate} 중국:{CnhExchangeRate}";
+
+            worksheet.Row(3).Style.Font.Bold = true;
+            var headerCells = worksheet.Cells["A3:F3"];
+            headerCells.Style.Font.Bold = true;
+            headerCells.Style.Font.Size = 13;
+            headerCells.Style.Border.BorderAround(ExcelBorderStyle.Thin);
+            headerCells.Style.Border.Top.Style = ExcelBorderStyle.Thin;
+            headerCells.Style.Border.Left.Style = ExcelBorderStyle.Thin;
+            headerCells.Style.Border.Right.Style = ExcelBorderStyle.Thin;
+            headerCells.Style.Border.Bottom.Style = ExcelBorderStyle.Thin;
+            headerCells.Style.Font.Color.SetColor(System.Drawing.Color.Black);
+            headerCells = worksheet.Cells["A3:F3"];
+
+            headerCells.Style.Fill.PatternType = OfficeOpenXml.Style.ExcelFillStyle.Solid;
+            headerCells.Style.Fill.BackgroundColor.SetColor(System.Drawing.Color.LightGray);
+
+            worksheet.Cells[3, 1].Value = "회사명";
+            worksheet.Cells[3, 2].Value = "형태";
+            worksheet.Cells[3, 3].Value = "총인원";
+            worksheet.Cells[3, 4].Value = "등록인원";
+            worksheet.Cells[3, 5].Value = "금액";
+            worksheet.Cells[3, 6].Value = "함수";
+
+            for (int i = 0; i < datas.Count; i++)
+            {
+                worksheet.Cells[i + 4, 1].Value = datas[i].Name;
+                worksheet.Cells[i + 4, 1].Style.Font.Bold = true;
+                worksheet.Cells[i + 4, 2].Value = datas[i].Type;
+                worksheet.Cells[i + 4, 3].Value = datas[i].TotalMember;
+                worksheet.Cells[i + 4, 4].Value = datas[i].TotalRegisteredMember;
+                worksheet.Cells[i + 4, 5].Value = datas[i].TotalPrice;
+                worksheet.Cells[i + 4, 6].Value = datas[i].TotalFunction;
+                worksheet.Cells[worksheet.Dimension.Address].AutoFitColumns();
+                var numberCells = worksheet.Cells[$"C{i + 4}:F{i + 4}"];
+                numberCells.Style.Numberformat.Format = "#,###";
+            }
+
+            for (int i = 3; i < 7; i++)
+                worksheet.Column(i).Width += 2;
+
+            package.Save();
+            fileStream.Position = 0;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex.Message);
+            throw ex;
+        }
+        return fileStream;
+
+    }
+
+    private async Task DownloadExcelAsync()
+    {
+        var fileStream = GetFileStream();
+        var fileName = $"월마감 {searchedMonth.ToString("yyyy-MM")}.xlsx";
+
+        using var streamRef = new DotNetStreamReference(stream: fileStream);
+
+        await JS.InvokeVoidAsync("downloadExcelFromStream", fileName, streamRef);
+    }
+}

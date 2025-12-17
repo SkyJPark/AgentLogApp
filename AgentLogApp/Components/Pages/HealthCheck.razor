@@ -1,0 +1,62 @@
+﻿@page "/healthCheck"
+@using AgentLogApp.Data
+@using AgentLogApp.Models
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.EntityFrameworkCore
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@attribute [StreamRendering]
+
+@inject AppDbContext Db
+
+@attribute [Authorize]
+
+<PageTitle>HealthCheck</PageTitle>
+
+<h1>HealthCheck</h1>
+
+<div>    
+    <button class="btn btn-primary@(isLoading ? " disabled" : "")" @onclick="LoadDataAsync">Refresh</button>    
+</div>
+
+@if (healthChecks == null)
+{
+    <p><em>Loading...</em></p>
+}
+else
+{
+    <table class="table">
+        <thead>
+            <tr>
+                <th>Program</th>
+                <th>DateTime</th>
+                <th>Status</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var healthCheck in healthChecks)
+            {
+                var status = healthCheck.DateTime > DateTime.Now.AddMinutes(-10) ? "Healthy" : "Unhealthy";
+                <tr class="@(status == "Healthy" ? "small-font" : "small-font-red")">
+                    <td>@healthCheck.Program</td>
+                    <td>@healthCheck.DateTime.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                    <td>@status</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    private HealthCheckModel[]? healthChecks;
+    private bool isLoading = false;
+
+    protected override async Task OnInitializedAsync() => await LoadDataAsync();
+
+    private async Task LoadDataAsync()
+    {
+        healthChecks = null;
+        isLoading = true;
+        healthChecks = await Db.HealthChecks.AsNoTracking().Where(x => x.Use ?? false).ToArrayAsync();        
+        isLoading = false;
+    }
+}

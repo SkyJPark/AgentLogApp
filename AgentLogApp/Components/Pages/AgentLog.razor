@@ -1,0 +1,122 @@
+﻿@page "/agentLog/{companyId}"
+@using AgentLogApp.Data
+@using AgentLogApp.Models
+@using AgentLogApp.ViewModels
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.EntityFrameworkCore
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@attribute [Authorize]
+@attribute [StreamRendering]
+
+@inject AppDbContext Db
+
+<PageTitle>Agent Log</PageTitle>
+
+<h1>@(CompanyId)      <em class="fs-4">[@($"{DateTime.Now.AddDays(fromDate).ToString("yyyy-MM-dd")} ~ {DateTime.Now.ToString("yyyy-MM-dd")}")]</em></h1>
+
+@if (jobNames == null)
+{
+    
+}
+else
+{
+    <ul class="nav nav-pills">
+        <li class="nav-item">
+            <a style="cursor:pointer" class="nav-link @(string.IsNullOrEmpty(jobName) ? "active" : "")" aria-current="page" @onclick="() => BindGridAsync()">All</a>
+        </li>
+        @foreach (var name in jobNames)
+        {
+            <li class="nav-item">
+                <a style="cursor:pointer" class="nav-link @(name == jobName ? "active" : "")" aria-current="page" @onclick="() => BindGridAsync(name)">@name</a>
+            </li>
+        }
+    </ul>
+}
+
+@if (jobs == null)
+{
+    <p><em>Loading...</em></p>
+}
+else
+{
+    <table class="table" id="topTable">
+        <thead>
+            <tr>
+                <th>Company</th>
+                <th>Name</th>
+                <th>RunTime</th>
+                <th>Duration</th>
+                <th>Message</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var job in jobs)
+            {                
+                <tr class="@(job.RunStatus == 1 ? "small-font" : "small-font-red")">
+                    <td>@job.CompanyName</td>
+                    <td>@job.Name</td>
+                    <td>@job.RunDateTime</td>
+                    <td>@job.RunDuration</td>
+                    <td>@job.Message</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    [Parameter]
+    public string? CompanyId { get; set; }
+    private AgentJobModel[]? jobs;
+    private string[]? jobNames;
+    private string jobName = string.Empty;
+    private int fromDate = -7;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (CompanyId == "all")
+            fromDate = -3;
+        else if (CompanyId == "error")
+            fromDate = -30;
+        else
+            fromDate = -7;
+        await BindGridAsync();
+    }
+
+    async Task BindGridAsync() => await BindGridAsync(string.Empty);
+
+    async Task BindGridAsync(string name)
+    {
+        jobs = null;
+        jobName = name;        
+        Func<int?, string> ConvertDuration = (duration) =>
+        {
+            var durationString = duration.GetValueOrDefault().ToString("D6");
+            return $"{durationString.Substring(0, 2)}:{durationString.Substring(2, 2)}:{durationString.Substring(4, 2)}";
+        };
+        var toDate = Convert.ToInt32(DateTime.Now.AddDays(fromDate).ToString("yyyyMMdd"));
+
+        var allJob = await Db.AgentJobHistories.Join(Db.DbAgentInfos, jobHistory => jobHistory.AgentSeq, agentInfo => agentInfo.Seq, (jobHistory, agentInfo) => new { JoobHistory = jobHistory, agentInfo = agentInfo })
+            .Join(Db.DbInfos, agentInfo => agentInfo.agentInfo.Id, dbinfo => dbinfo.Id, (agentInfo, dbinfo) => new { JobHistory = agentInfo.JoobHistory, AgentInfo = agentInfo.agentInfo, Dbinfo = dbinfo })
+            .Where(x => (CompanyId == "all" || (CompanyId == "error" && x.JobHistory.RunStatus == 0) || x.Dbinfo.Id == CompanyId) && x.JobHistory.RunDate >= toDate && x.JobHistory.StepId == 0)
+            .OrderByDescending(x => x.JobHistory.RunDate).ThenByDescending(x => x.JobHistory.RunTime)
+            .Select(x => new AgentJobModel
+                {
+                    Id = x.JobHistory.Id,
+                    CompanyName = x.Dbinfo.Name,
+                    Name = x.AgentInfo.Name,
+                    RunDateTime = DateTime.ParseExact(x.JobHistory.RunDate.ToString() + x.JobHistory.RunTime.ToString("D6"), "yyyyMMddHHmmss", null),
+                    InstanceId = x.JobHistory.InstanceId,
+                    StepId = x.JobHistory.StepId,
+                    StepName = x.JobHistory.StepName,
+                    Message = x.JobHistory.Message,
+                    RunDuration = ConvertDuration(x.JobHistory.RunDuration),
+                    RunStatus = x.JobHistory.RunStatus,
+                }).ToArrayAsync();
+        if (string.IsNullOrEmpty(jobName))
+            jobs = allJob.ToArray();
+        else
+            jobs = allJob.Where(x => x.Name == jobName).ToArray();
+        jobNames = allJob.GroupBy(x => x.Name).Select(x => x.Key).OrderBy(x => x).ToArray();
+    }
+}
